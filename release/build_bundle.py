@@ -190,6 +190,7 @@ def build_portaudio(cache: Path, app: Path, site_packages: Path) -> None:
                 "-DPA_USE_JACK=OFF",
                 "-DPA_USE_ALSA=ON",
                 "-DPA_USE_ASIO=OFF",
+                "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
             ]
         )
         run(["cmake", "--build", str(build), "--parallel", str(os.cpu_count() or 2)])
@@ -295,6 +296,7 @@ def install_windows_ctranslate2(python: Path, site_packages: Path, cache: Path) 
                 "-DBUILD_CLI=OFF",
                 "-DBUILD_TESTS=OFF",
                 "-DBUILD_SHARED_LIBS=ON",
+                "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
                 f"-DCMAKE_INSTALL_PREFIX={prefix}",
             ]
         )
