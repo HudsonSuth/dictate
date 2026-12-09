@@ -244,13 +244,17 @@ def build_llvm_openmp(cache: Path) -> Path:
             unpacked.rename(source_root)
     build = cache / "llvm-openmp-build"
     if not any(build.rglob("libomp.dll")):
+        if build.exists():
+            shutil.rmtree(build)
+        # LLVM 23 removed `cmake openmp`. The runtime is configured from runtimes/.
         run(
             [
                 "cmake",
                 "-S",
-                str(source_root / "openmp"),
+                str(source_root / "runtimes"),
                 "-B",
                 str(build),
+                "-DLLVM_ENABLE_RUNTIMES=openmp",
                 "-DOPENMP_ENABLE_LIBOMPTARGET=OFF",
                 "-DLIBOMP_OMPD_SUPPORT=OFF",
             ]
