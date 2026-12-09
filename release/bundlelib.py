@@ -22,10 +22,9 @@ PYTHON_BUILD_REPO = "astral-sh/python-build-standalone"
 # PortAudio is MIT. The Linux download compiles this tag. ASIO is not enabled.
 PORTAUDIO_TAG = "v19.7.0"
 
-# Windows CTranslate2 wheels ship Intel's proprietary OpenMP runtime and a
-# NVIDIA cuDNN loader. The Windows build replaces OpenMP with LLVM's runtime
-# (Apache-2.0 WITH LLVM-exception) and deletes the cuDNN file.
-LLVM_TAG = "llvmorg-23.1.7"
+# The Windows CTranslate2 wheel links Intel's proprietary OpenMP runtime and
+# ships a cuDNN loader. The Windows download builds CTranslate2 from the pinned
+# tag with Ruy and with OpenMP disabled, then deletes that wheel.
 
 # Direct runtime pins. Transitive packages are recorded at build time.
 BUNDLE_REQUIREMENTS = """\
@@ -63,8 +62,8 @@ FORBIDDEN_NAME_PARTS = (
     "asio.dll",
 )
 
-# Printed inside Intel's proprietary OpenMP DLL. LLVM's runtime does not
-# include this version string.
+# Printed inside Intel's proprietary OpenMP DLL. A rebuilt CTranslate2 does
+# not include this file; the scanner still rejects the original DLL.
 INTEL_OPENMP_MARKER = b"Intel(R) OMP"
 
 _FORBIDDEN_LICENSE = re.compile(

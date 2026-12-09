@@ -20,8 +20,6 @@ from pathlib import Path
 
 from bundlelib import (
     BUNDLE_REQUIREMENTS,
-    INTEL_OPENMP_MARKER,
-    LLVM_TAG,
     PORTAUDIO_TAG,
     Platform,
     archive_basename,
@@ -228,62 +226,111 @@ def build_portaudio(cache: Path, app: Path, site_packages: Path) -> None:
         shutil.copy2(license_file, app / "LICENSES-portaudio.txt")
 
 
-def build_llvm_openmp(cache: Path) -> Path:
-    tarball = cache / f"{LLVM_TAG}.src.tar.xz"
-    download(
-        f"https://github.com/llvm/llvm-project/releases/download/{LLVM_TAG}/{LLVM_TAG.replace('llvmorg-', 'llvm-project-')}.src.tar.xz",
-        tarball,
-    )
-    source_root = cache / f"{LLVM_TAG}-src"
-    if not (source_root / "openmp").exists():
-        extract_tar(tarball, cache)
-        unpacked = next(path for path in cache.glob("llvm-project-*.src") if (path / "openmp").exists())
-        if unpacked != source_root:
-            if source_root.exists():
-                shutil.rmtree(source_root)
-            unpacked.rename(source_root)
-    build = cache / "llvm-openmp-build"
-    if not any(build.rglob("libomp.dll")):
+def _requirement_version(name: str) -> str:
+    prefix = f"{name}=="
+    for line in BUNDLE_REQUIREMENTS.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):].strip()
+    raise RuntimeError(f"{name} is not pinned in BUNDLE_REQUIREMENTS")
+
+
+def install_windows_ctranslate2(python: Path, site_packages: Path, cache: Path) -> None:
+    """Replace the Windows CTranslate2 wheel.
+
+    That wheel links Intel's proprietary OpenMP runtime and ships a cuDNN
+    loader. A renamed LLVM OpenMP DLL does not export the procedures the
+    wheel imports. This builds CTranslate2 with Ruy and with OpenMP off.
+    """
+    if shutil.which("cmake") is None or shutil.which("git") is None:
+        raise RuntimeError("git and cmake are required to build CTranslate2 on Windows")
+    version = _requirement_version("ctranslate2")
+    source = cache / f"CTranslate2-{version}"
+    if not (source / "CMakeLists.txt").exists():
+        run(
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                "--branch",
+                f"v{version}",
+                "https://github.com/OpenNMT/CTranslate2.git",
+                str(source),
+            ]
+        )
+        run(
+            [
+                "git",
+                "submodule",
+                "update",
+                "--init",
+                "--depth",
+                "1",
+                "--recursive",
+                "third_party/spdlog",
+                "third_party/cpu_features",
+                "third_party/ruy",
+            ],
+            cwd=source,
+        )
+    build = cache / "ctranslate2-build"
+    prefix = cache / "ctranslate2-prefix"
+    if not any(prefix.rglob("ctranslate2.dll")):
         if build.exists():
             shutil.rmtree(build)
-        # LLVM 23 removed `cmake openmp`. The runtime is configured from runtimes/.
         run(
             [
                 "cmake",
                 "-S",
-                str(source_root / "runtimes"),
+                str(source),
                 "-B",
                 str(build),
-                "-DLLVM_ENABLE_RUNTIMES=openmp",
-                "-DOPENMP_ENABLE_LIBOMPTARGET=OFF",
-                "-DLIBOMP_OMPD_SUPPORT=OFF",
+                "-DWITH_MKL=OFF",
+                "-DWITH_DNNL=OFF",
+                "-DWITH_CUDA=OFF",
+                "-DWITH_CUDNN=OFF",
+                "-DWITH_OPENBLAS=OFF",
+                "-DWITH_RUY=ON",
+                "-DOPENMP_RUNTIME=NONE",
+                "-DBUILD_CLI=OFF",
+                "-DBUILD_TESTS=OFF",
+                "-DBUILD_SHARED_LIBS=ON",
+                f"-DCMAKE_INSTALL_PREFIX={prefix}",
             ]
         )
-        run(["cmake", "--build", str(build), "--config", "Release", "--parallel", str(os.cpu_count() or 2)])
-    dlls = list(build.rglob("libomp.dll"))
+        run(
+            [
+                "cmake",
+                "--build",
+                str(build),
+                "--config",
+                "Release",
+                "--parallel",
+                str(os.cpu_count() or 2),
+            ]
+        )
+        run(["cmake", "--install", str(build), "--config", "Release"])
+    dlls = [path for path in prefix.rglob("ctranslate2.dll") if path.is_file()]
     if not dlls:
-        raise RuntimeError("LLVM OpenMP build did not produce libomp.dll")
-    dll = dlls[0]
-    if INTEL_OPENMP_MARKER in dll.read_bytes():
-        raise RuntimeError("LLVM OpenMP library unexpectedly contains Intel's proprietary marker")
-    license_file = source_root / "openmp" / "LICENSE.TXT"
-    return dll if license_file.exists() else dll
-
-
-def replace_windows_openmp(cache: Path, app: Path, site_packages: Path) -> None:
-    intel = [path for path in site_packages.rglob("libiomp5md.dll") if INTEL_OPENMP_MARKER in path.read_bytes()]
-    for path in site_packages.rglob("cudnn*.dll"):
-        path.unlink()
-    if not intel:
-        return
-    if shutil.which("cmake") is None:
-        raise RuntimeError("cmake is required to build the LLVM OpenMP runtime on Windows")
-    replacement = build_llvm_openmp(cache)
-    for path in intel:
-        shutil.copyfile(replacement, path)
-    license_src = cache / f"{LLVM_TAG}-src" / "openmp" / "LICENSE.TXT"
-    if license_src.exists():
-        shutil.copy2(license_src, app / "LICENSES-llvm-openmp.txt")
+        dlls = [path for path in build.rglob("ctranslate2.dll") if path.is_file()]
+    if not dlls:
+        raise RuntimeError("CTranslate2 build did not produce ctranslate2.dll")
+    for path in list(site_packages.glob("ctranslate2*")):
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    env = os.environ.copy()
+    env["CTRANSLATE2_ROOT"] = str(prefix)
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    run([str(python), "-m", "pip", "install", "pybind11==2.13.6"], env=env)
+    run(
+        [str(python), "-m", "pip", "install", "--no-deps", "--force-reinstall", str(source / "python")],
+        env=env,
+    )
+    destination = site_packages / "ctranslate2"
+    destination.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(dlls[0], destination / "ctranslate2.dll")
 
 
 def remove_pyav(site_packages: Path) -> None:
@@ -466,7 +513,7 @@ def build(output: Path, cache: Path) -> Path:
         relink_gpl_runtimes(python_root)
         build_portaudio(cache, app, site_packages)
     elif system is Platform.WINDOWS:
-        replace_windows_openmp(cache, app, site_packages)
+        install_windows_ctranslate2(python, site_packages, cache)
     remove_asio(app)
     shutil.copy2(REPO_ROOT / "demo.wav", app / "demo.wav")
     demo_script = app / "demo"
