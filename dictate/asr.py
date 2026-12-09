@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import shlex
 import subprocess
+import sys
+import types
 from pathlib import Path
 from typing import Protocol
 
+from .capture import load_wav_float32
 from .errors import DictateError
 
 
@@ -33,12 +37,29 @@ class CommandASR:
         return proc.stdout.strip()
 
 
+def _allow_faster_whisper_without_pyav() -> None:
+    """Let faster-whisper import when PyAV is not installed.
+
+    faster-whisper imports PyAV at import time. PyAV wheels bundle FFmpeg
+    libraries under the LGPL or the GPL, so the downloadable app does not
+    ship PyAV. An empty ``av`` module satisfies that import. Transcription
+    is given PCM samples and does not decode with PyAV.
+
+    The faster-whisper import stays inside the engine constructor: the
+    package is optional, and the stub has to be installed first.
+    """
+    if importlib.util.find_spec("av") is not None or "av" in sys.modules:
+        return
+    sys.modules["av"] = types.ModuleType("av")
+
+
 class FasterWhisperASR:
     """Local faster-whisper, only if the package is installed."""
 
     name = "faster-whisper"
 
     def __init__(self, model: str = "tiny"):
+        _allow_faster_whisper_without_pyav()
         try:
             from faster_whisper import WhisperModel  # type: ignore
         except ImportError as exc:
@@ -48,7 +69,8 @@ class FasterWhisperASR:
         self.model = WhisperModel(model, device="auto", compute_type="auto")
 
     def transcribe(self, wav_path: str) -> str:
-        segments, _ = self.model.transcribe(wav_path)
+        audio = load_wav_float32(wav_path)
+        segments, _info = self.model.transcribe(audio)
         return " ".join(s.text.strip() for s in segments).strip()
 
 

@@ -45,7 +45,9 @@ clipboard snapshot/restore. This pass prints the transcript to stdout.
    already-committed text is preserved.
 4. Empty transcription of a window → partial event only, no commit change.
 5. Mic capture failure (no device) → clear error, exit code 2.
-6. File must be a readable audio file; ffmpeg resamples to 16 kHz mono.
+6. File must be a readable 16-bit WAV. ffmpeg resamples it to 16 kHz mono when
+   ffmpeg is on PATH. When ffmpeg is absent, the same WAV is resampled
+   in-process. The downloadable app does not ship ffmpeg.
 
 ## Errors
 
