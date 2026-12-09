@@ -16,6 +16,32 @@ from .errors import DictateError
 SR = 16000
 
 
+def resample_int16(data: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    """Linear resample of mono int16 PCM.
+
+    Used only when ffmpeg is not on PATH. The ffmpeg command path is unchanged
+    when ffmpeg is available. Common ffmpeg builds are LGPL or GPL, so the
+    downloadable app does not ship ffmpeg.
+    """
+    if src_sr <= 0 or dst_sr <= 0:
+        raise DictateError(f"invalid sample rate {src_sr} -> {dst_sr}")
+    samples = np.asarray(data, dtype=np.float64).reshape(-1)
+    if src_sr == dst_sr:
+        return samples.astype(np.int16)
+    if samples.size == 0:
+        return np.zeros(0, dtype=np.int16)
+    n_out = int(round(samples.size * dst_sr / src_sr))
+    if n_out <= 0:
+        return np.zeros(0, dtype=np.int16)
+    if samples.size == 1:
+        value = int(np.clip(round(float(samples[0])), -32768, 32767))
+        return np.full(n_out, value, dtype=np.int16)
+    src_x = np.linspace(0.0, 1.0, num=int(samples.size), endpoint=False)
+    dst_x = np.linspace(0.0, 1.0, num=n_out, endpoint=False)
+    out = np.interp(dst_x, src_x, samples)
+    return np.clip(np.rint(out), -32768, 32767).astype(np.int16)
+
+
 def read_wav_mono(path: Path, sr: int = SR) -> np.ndarray:
     with wave.open(str(path), "rb") as w:
         ch, sw, fs = w.getnchannels(), w.getsampwidth(), w.getframerate()
@@ -26,15 +52,28 @@ def read_wav_mono(path: Path, sr: int = SR) -> np.ndarray:
     if ch > 1:
         data = data.reshape(-1, ch).mean(axis=1).astype(np.int16)
     if fs != sr:
-        tmp = path.parent / f".{path.stem}.{sr}.wav"
-        subprocess.run(
-            ["ffmpeg", "-y", "-v", "error", "-i", str(path), "-ac", "1",
-             "-ar", str(sr), "-acodec", "pcm_s16le", str(tmp)],
-            check=True, capture_output=True,
-        )
-        data = read_wav_mono(tmp, sr)
-        tmp.unlink(missing_ok=True)
+        if shutil.which("ffmpeg"):
+            tmp = path.parent / f".{path.stem}.{sr}.wav"
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-i", str(path), "-ac", "1",
+                 "-ar", str(sr), "-acodec", "pcm_s16le", str(tmp)],
+                check=True, capture_output=True,
+            )
+            data = read_wav_mono(tmp, sr)
+            tmp.unlink(missing_ok=True)
+        else:
+            data = resample_int16(data, fs, sr)
     return data
+
+
+def load_wav_float32(path: str | Path, sr: int = SR) -> np.ndarray:
+    """16 kHz mono float32 in [-1, 1].
+
+    This is the scale faster-whisper uses after decoding. Passing samples
+    avoids PyAV, whose wheels bundle FFmpeg under the LGPL or the GPL.
+    """
+    data = read_wav_mono(Path(path), sr)
+    return data.astype(np.float32) / np.float32(32768.0)
 
 
 def write_wav(path: Path, samples: np.ndarray, sr: int = SR) -> Path:
