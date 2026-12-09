@@ -20,3 +20,6 @@ dictate = "dictate.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["dictate*"]
+
+[tool.vercel]
+entrypoint = "app:app"
